@@ -132,3 +132,5 @@ See [`examples/sample.diff`](examples/sample.diff) and the generated [`examples/
 MIT. See [LICENSE](LICENSE).
 
 See [examples/sample-report.md](examples/sample-report.md) for a full sample report generated from [examples/sample.diff](examples/sample.diff).
+
+PR Sentinel reviews its own pull requests with the bundled workflow; see the report comment on this repository's pull requests for a live example.
