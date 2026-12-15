@@ -134,7 +134,7 @@ runs:
 
     - name: Comment on pull request
       if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && inputs.format == 'markdown' }}
-      uses: actions/github-script@v7
+      uses: actions/github-script@v9
       env:
         REPORT_PATH: ${{ steps.run.outputs.report-path }}
       with:
