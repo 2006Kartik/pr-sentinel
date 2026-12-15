@@ -130,3 +130,5 @@ See [`examples/sample.diff`](examples/sample.diff) and the generated [`examples/
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+See [examples/sample-report.md](examples/sample-report.md) for a full sample report generated from [examples/sample.diff](examples/sample.diff).
