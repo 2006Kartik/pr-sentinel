@@ -1,0 +1,25 @@
+name: PR Sentinel
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  pr-sentinel:
+    name: PR Sentinel
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run PR Sentinel
+        uses: ./
+        with:
+          fail-on-findings: "false"
+          comment: "true"

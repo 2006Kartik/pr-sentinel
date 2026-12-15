@@ -1,0 +1,189 @@
+# Required workflow permissions for PR comments:
+# permissions:
+#   contents: read
+#   pull-requests: write
+name: PR Sentinel
+description: Review pull request diffs with deterministic offline heuristics and optional AI summaries.
+author: Kartik Sormare
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  base-ref:
+    description: Base ref to compare against. Defaults to the pull request base SHA.
+    required: false
+    default: ""
+  head-ref:
+    description: Head ref to compare. Defaults to the pull request head SHA.
+    required: false
+    default: ""
+  fail-on-findings:
+    description: Fail the workflow when PR Sentinel reports findings.
+    required: false
+    default: "true"
+  format:
+    description: Report format, either markdown or json.
+    required: false
+    default: markdown
+  comment:
+    description: Post or update a pull request comment with the Markdown report.
+    required: false
+    default: "true"
+  ai:
+    description: Request an optional OpenAI-compatible summary when OPENAI_API_KEY is set.
+    required: false
+    default: "false"
+  openai-api-key:
+    description: Optional OpenAI-compatible API key. Prefer passing it from secrets.
+    required: false
+    default: ""
+  openai-base-url:
+    description: Optional OpenAI-compatible API base URL.
+    required: false
+    default: ""
+  openai-model:
+    description: Optional OpenAI-compatible model name.
+    required: false
+    default: ""
+
+outputs:
+  report-path:
+    description: Path to the generated PR Sentinel report.
+    value: ${{ steps.run.outputs.report-path }}
+  findings:
+    description: Whether PR Sentinel reported findings (true or false).
+    value: ${{ steps.run.outputs.findings }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run PR Sentinel
+      id: run
+      shell: bash
+      env:
+        PR_SENTINEL_BASE_REF: ${{ inputs.base-ref }}
+        PR_SENTINEL_HEAD_REF: ${{ inputs.head-ref }}
+        PR_SENTINEL_FORMAT: ${{ inputs.format }}
+        PR_SENTINEL_AI: ${{ inputs.ai }}
+        PR_SENTINEL_OPENAI_BASE_URL: ${{ inputs.openai-base-url }}
+        PR_SENTINEL_OPENAI_MODEL: ${{ inputs.openai-model }}
+        OPENAI_API_KEY: ${{ inputs.openai-api-key }}
+        GITHUB_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        GITHUB_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: |
+        set -euo pipefail
+
+        base_ref="${PR_SENTINEL_BASE_REF:-$GITHUB_BASE_SHA}"
+        head_ref="${PR_SENTINEL_HEAD_REF:-$GITHUB_HEAD_SHA}"
+
+        if [ -z "$base_ref" ] || [ -z "$head_ref" ]; then
+          echo "PR Sentinel requires base and head refs. Use it on pull_request events or pass base-ref and head-ref." >&2
+          exit 2
+        fi
+
+        report_path="${RUNNER_TEMP:-/tmp}/pr-sentinel-report.md"
+        json_path="${RUNNER_TEMP:-/tmp}/pr-sentinel-report.json"
+
+        args=(
+          --git-range "${base_ref}...${head_ref}"
+          --format "$PR_SENTINEL_FORMAT"
+          --output "$report_path"
+        )
+
+        if [ "$PR_SENTINEL_AI" = "true" ]; then
+          args+=(--ai)
+        fi
+
+        if [ -n "$PR_SENTINEL_OPENAI_BASE_URL" ]; then
+          args+=(--base-url "$PR_SENTINEL_OPENAI_BASE_URL")
+        fi
+
+        if [ -n "$PR_SENTINEL_OPENAI_MODEL" ]; then
+          args+=(--model "$PR_SENTINEL_OPENAI_MODEL")
+        fi
+
+        set +e
+        PYTHONPATH="${GITHUB_ACTION_PATH}/src" python -m pr_sentinel.cli "${args[@]}"
+        status=$?
+        set -e
+
+        echo "report-path=$report_path" >> "$GITHUB_OUTPUT"
+
+        if [ "$status" -eq 1 ]; then
+          echo "findings=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "findings=false" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ -f "$report_path" ]; then
+          cat "$report_path" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [ "$status" -ne 0 ] && [ "$status" -ne 1 ]; then
+          exit "$status"
+        fi
+
+        echo "status=$status" >> "$GITHUB_OUTPUT"
+
+    - name: Comment on pull request
+      if: ${{ inputs.comment == 'true' && github.event_name == 'pull_request' && inputs.format == 'markdown' }}
+      uses: actions/github-script@v7
+      env:
+        REPORT_PATH: ${{ steps.run.outputs.report-path }}
+      with:
+        script: |
+          const fs = require("fs");
+
+          const marker = "<!-- pr-sentinel-report -->";
+          const reportPath = process.env.REPORT_PATH;
+
+          if (!reportPath || !fs.existsSync(reportPath)) {
+            core.info("PR Sentinel report was not found; skipping comment.");
+            return;
+          }
+
+          const report = fs.readFileSync(reportPath, "utf8");
+          const body = `${marker}\n${report}`;
+          const { owner, repo } = context.repo;
+          const issueNumber = context.payload.pull_request.number;
+
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner,
+            repo,
+            issue_number: issueNumber,
+            per_page: 100,
+          });
+
+          const existing = comments.find((comment) =>
+            comment.user?.type === "Bot" && comment.body?.includes(marker)
+          );
+
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner,
+              repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: issueNumber,
+              body,
+            });
+          }
+
+    - name: Fail on findings
+      if: ${{ inputs.fail-on-findings == 'true' && steps.run.outputs.findings == 'true' }}
+      shell: bash
+      run: |
+        echo "PR Sentinel reported findings. See the step summary or pull request comment for details." >&2
+        exit 1
